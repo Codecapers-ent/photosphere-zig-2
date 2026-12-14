@@ -832,6 +832,12 @@ fn addUnitTests(
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        // On macOS and iOS, Zig 0.16.0 leaks 1,440 bytes each time it captures a stack trace: the walk ends in dyld with an unwind
+        // error, and std.debug drops its stack walker there without freeing it. The test allocator captures a trace on every
+        // allocation and free, so the leak grew the unit test program to 44 GB and the kernel killed it. Leaving out the debug
+        // information turns stack capture off (std.options.allow_stack_tracing follows it), so the test allocator still checks every
+        // test for leaks, with no trace to say where.
+        .strip = if (target.result.os.tag.isDarwin()) true else null,
     });
     // The telemetry package's tests compile its source into this module, and post to a server of their own, which needs a token to
     // receive but not a real one. So they always get a fixed one, whatever the environment holds. They get a fixed URL too, on the
