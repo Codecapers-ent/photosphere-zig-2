@@ -15,7 +15,7 @@ env:
 on:
   push:
     branches:
-      - "*"
+      - "diag-never-runs" # Diagnostic branch: only test-macos-arm64 runs
 
   workflow_dispatch:
 

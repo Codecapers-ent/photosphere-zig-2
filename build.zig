@@ -871,6 +871,10 @@ fn addUnitTests(
     const unit_test = b.addTest(.{
         .name = "unit-tests",
         .root_module = tests,
+        .test_runner = .{
+            .path = b.path("packages-zig/diag-test-runner.zig"),
+            .mode = .server,
+        },
         .use_llvm = if (coverage_dir != null) true else null,
     });
     compile_step.dependOn(&unit_test.step);
