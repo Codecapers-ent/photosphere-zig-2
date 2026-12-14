@@ -121,6 +121,79 @@ fn diagReporter() void {
     }
 }
 
+// DIAG: walks the stack as std.debug.captureCurrentStackTrace does, printing each frame, any unwind error, and the bytes the
+// debug-info allocator holds before and after the frame.
+noinline fn diagWalkStack(depth: usize) void {
+    if (depth > 0) {
+        diagWalkStack(depth - 1);
+        return;
+    }
+    const io = std.Options.debug_io;
+    const self_info = std.debug.getSelfDebugInfo() catch |err| {
+        std.debug.print("[diag] no self debug info: {s}\n", .{@errorName(err)});
+        return;
+    };
+    var context = std.debug.cpu_context.Native.current();
+    var unwinder: std.debug.SelfInfo.UnwindContext = .init(&context);
+    defer unwinder.deinit();
+    var frame: usize = 0;
+    while (frame < 40) : (frame += 1) {
+        const before = diag_debug_info_pages.live.load(.monotonic);
+        const pc = unwinder.pc;
+        const return_address = self_info.unwindFrame(io, &unwinder) catch |err| {
+            std.debug.print("[diag] walk frame {d}: pc 0x{x} in {s}: unwind error {s}, debug-info live {d} bytes, was {d}\n", .{
+                frame,
+                pc,
+                self_info.getModuleName(io, pc) catch "???",
+                @errorName(err),
+                diag_debug_info_pages.live.load(.monotonic),
+                before,
+            });
+            return;
+        };
+        std.debug.print("[diag] walk frame {d}: pc 0x{x} in {s}: returns to 0x{x}, debug-info live {d} bytes, was {d}\n", .{
+            frame,
+            pc,
+            self_info.getModuleName(io, pc) catch "???",
+            return_address,
+            diag_debug_info_pages.live.load(.monotonic),
+            before,
+        });
+        if (return_address <= 1) {
+            std.debug.print("[diag] walk ended at frame {d}\n", .{frame});
+            return;
+        }
+    }
+}
+
+// DIAG: makes 100,000 allocations and frees with the test allocator, each of which captures a stack trace, and prints what the
+// debug-info allocator holds before and after.
+noinline fn diagCaptureLoop(depth: usize) void {
+    if (depth > 0) {
+        diagCaptureLoop(depth - 1);
+        return;
+    }
+    testing.allocator_instance = .{ .backing_allocator = diag_test_allocator_pages.allocator() };
+    const before = diag_debug_info_pages.live.load(.monotonic);
+    var round: usize = 0;
+    while (round < 100_000) : (round += 1) {
+        const memory = testing.allocator.alloc(u8, 16) catch unreachable;
+        testing.allocator.free(memory);
+        if (round == 0 or round == 9 or round == 99 or round == 999 or round == 9_999) {
+            std.debug.print("[diag] after {d} captures: debug-info live {d} bytes, was {d}\n", .{
+                (round + 1) * 2,
+                diag_debug_info_pages.live.load(.monotonic),
+                before,
+            });
+        }
+    }
+    std.debug.print("[diag] after 200000 captures: debug-info live {d} bytes, was {d}\n", .{
+        diag_debug_info_pages.live.load(.monotonic),
+        before,
+    });
+    _ = testing.allocator_instance.deinit();
+}
+
 /// Keep in sync with logic in `std.Build.addRunArtifact` which decides whether
 /// the test runner will communicate with the build runner via `std.zig.Server`.
 const need_simple = switch (builtin.zig_backend) {
@@ -369,6 +442,10 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
     const have_tty = Io.File.stderr().isTty(runner_threaded_io) catch unreachable;
 
     var leaks: usize = 0;
+    diagWalkStack(5);
+    diagCaptureLoop(5);
+    std.debug.print("[diag] experiment done, exiting before the tests\n", .{});
+    std.process.exit(0);
     const diag_thread = std.Thread.spawn(.{}, diagReporter, .{}) catch unreachable;
     diag_thread.detach();
     for (test_fn_list, 0..) |test_fn, i| {
