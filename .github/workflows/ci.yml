@@ -7,7 +7,7 @@ name: CI
 on:
   push:
     branches:
-      - "*"
+      - "diag-never-runs" # Test branch: only test-macos-arm64 runs
 
   pull_request:
     branches:
