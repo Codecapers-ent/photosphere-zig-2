@@ -24,6 +24,8 @@ const runner_threaded_io: Io = Io.Threaded.global_single_threaded.io();
 
 // DIAG: counts the bytes each of two allocators holds from the page allocator, to see on macOS which one grows.
 const CountingPageAllocator = struct {
+    // The allocator this one counts for.
+    backing: std.mem.Allocator,
     // Bytes currently held from the page allocator.
     live: std.atomic.Value(usize) = .init(0),
     // The most bytes ever held at once.
@@ -52,7 +54,7 @@ const CountingPageAllocator = struct {
 
     fn countingAlloc(context: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
         const self: *CountingPageAllocator = @ptrCast(@alignCast(context));
-        const result = std.heap.page_allocator.rawAlloc(len, alignment, ret_addr) orelse {
+        const result = self.backing.rawAlloc(len, alignment, ret_addr) orelse {
             return null;
         };
         self.add(len);
@@ -61,7 +63,7 @@ const CountingPageAllocator = struct {
 
     fn countingResize(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
         const self: *CountingPageAllocator = @ptrCast(@alignCast(context));
-        if (!std.heap.page_allocator.rawResize(memory, alignment, new_len, ret_addr)) {
+        if (!self.backing.rawResize(memory, alignment, new_len, ret_addr)) {
             return false;
         }
         self.sub(memory.len);
@@ -71,7 +73,7 @@ const CountingPageAllocator = struct {
 
     fn countingRemap(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
         const self: *CountingPageAllocator = @ptrCast(@alignCast(context));
-        const result = std.heap.page_allocator.rawRemap(memory, alignment, new_len, ret_addr) orelse {
+        const result = self.backing.rawRemap(memory, alignment, new_len, ret_addr) orelse {
             return null;
         };
         self.sub(memory.len);
@@ -81,27 +83,20 @@ const CountingPageAllocator = struct {
 
     fn countingFree(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
         const self: *CountingPageAllocator = @ptrCast(@alignCast(context));
-        std.heap.page_allocator.rawFree(memory, alignment, ret_addr);
+        self.backing.rawFree(memory, alignment, ret_addr);
         self.sub(memory.len);
     }
 };
 
-// DIAG: what the debug-info arena takes from the page allocator.
-var diag_debug_info_pages: CountingPageAllocator = .{};
+// DIAG: what the debug-info allocator holds: std's general purpose allocator, counted, in place of std's never-freed arena.
+var diag_debug_info_pages: CountingPageAllocator = .{ .backing = std.heap.smp_allocator };
 // DIAG: what the test allocator takes from the page allocator.
-var diag_test_allocator_pages: CountingPageAllocator = .{};
-// DIAG: the debug-info arena, as std makes it, but over the counting allocator.
-var diag_debug_info_arena: std.heap.ArenaAllocator = .init(diag_debug_info_pages.allocator());
-var diag_debug_info_arena_ready = false;
+var diag_test_allocator_pages: CountingPageAllocator = .{ .backing = std.heap.page_allocator };
 
 // DIAG: std.debug takes its debug-info allocator from here (root.debug.getDebugInfoAllocator).
 pub const debug = struct {
     pub fn getDebugInfoAllocator() std.mem.Allocator {
-        if (!diag_debug_info_arena_ready) {
-            diag_debug_info_arena = .init(diag_debug_info_pages.allocator());
-            diag_debug_info_arena_ready = true;
-        }
-        return diag_debug_info_arena.allocator();
+        return diag_debug_info_pages.allocator();
     }
 };
 
