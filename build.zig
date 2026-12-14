@@ -832,6 +832,12 @@ fn addUnitTests(
         .target = target,
         .optimize = optimize,
         .link_libc = true,
+        // No unwind tables for the tests on arm64 macOS (the iOS tests run there too). With them, std's stack walker reads a DWARF
+        // rule for almost every Zig frame, and in Zig 0.16.0 it drops that walker's buffers without freeing them when the walk stops
+        // early, as it does on reaching dyld: 1,440 bytes for each stack the test allocator records, which runs the tests out of
+        // memory. Without them the walker follows frame pointers, which arm64 macOS always keeps, so stack traces and leak reports
+        // still have every frame, and nothing is allocated.
+        .unwind_tables = if (target.result.os.tag == .macos and target.result.cpu.arch == .aarch64) .none else null,
     });
     // The telemetry package's tests compile its source into this module, and post to a server of their own, which needs a token to
     // receive but not a real one. So they always get a fixed one, whatever the environment holds. They get a fixed URL too, on the

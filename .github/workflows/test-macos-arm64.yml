@@ -696,3 +696,36 @@ jobs:
         timeout-minutes: 40
         shell: bash
         run: zig build test -Dcpu=baseline --summary all --test-timeout 20m
+
+      # Test branch only: how the unit test program's unwind info looks with unwind tables off, and where Zig code sits against it.
+      - name: Show the unit test program's unwind info
+        if: always()
+        shell: bash
+        run: |
+          zig build print-unit-tests-binary -Dcpu=baseline > "$RUNNER_TEMP/print.log" 2>&1
+          binary="$(grep -o '\.zig-cache/o/[0-9a-f]*/unit-tests' "$RUNNER_TEMP/print.log" | head -1)"
+          echo "binary: $binary"
+          objdump --unwind-info "$binary" > "$RUNNER_TEMP/unwind.txt"
+          echo "unwind entries: $(grep -c 'encoding' "$RUNNER_TEMP/unwind.txt")"
+          sed -n '/Top level indices/,/LSDA descriptors/p' "$RUNNER_TEMP/unwind.txt"
+          objdump --syms "$binary" | grep -E ' _main$| _test_runner\.| _debug\.captureCurrentStackTrace$' | head -5
+          objdump --syms "$binary" | grep ' F __TEXT,__text' | sort | head -3
+          objdump --syms "$binary" | grep ' F __TEXT,__text' | sort | tail -3
+
+  # Test branch only: two tiny Zig test programs built with and without unwind tables, to compare the memory of many test allocator
+  # allocations, a stack trace through a C frame, and the test allocator's report of a deliberate leak.
+  unwind-probe:
+    timeout-minutes: 15
+    runs-on: macos-26
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Zig (version from mise.toml)
+        uses: jdx/mise-action@v5
+        with:
+          install_args: zig
+
+      - name: Run the probe
+        shell: bash
+        run: bash diag/unwind-probe/run.sh
